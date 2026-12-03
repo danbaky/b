@@ -28,19 +28,18 @@ HPK=$(cat /etc/amnezia/hpk.key)
 printf '%s\n' \
 "[Interface]" \
 "PrivateKey = $PRIV" \
-"Address = 10.200.0.1/24" \
 "ListenPort = 41641" \
 "Jc = 7" "Jmin = 30" "Jmax = 1400" \
 "S1 = 42" "S2 = 97" "S3 = 30" "S4 = 25" \
 "H1 = 3748291562" "H2 = 1926483751" "H3 = 2857163948" "H4 = 694182537" \
 "HeaderProtectionKey = $HPK" "" \
-"[Peer]" "# opi-hermes .198" \
+"[Peer]" \
 "PublicKey = M+U4SGZ1xd/tZ2uhuUooxm4PusIQPj2anO6hBvgTRAk=" \
 "AllowedIPs = 10.200.0.8/32" "" \
-"[Peer]" "# orangepi4pro .199" \
+"[Peer]" \
 "PublicKey = xQP18plsyGwv1l/tN6UWsFAFoW9Pao52rg9pseZTxg8=" \
 "AllowedIPs = 10.200.0.9/32" "" \
-"[Peer]" "# router 2.108" \
+"[Peer]" \
 "PublicKey = SlRZwlPOCJZDS0u0grka1MDca6mRngA5XA5FySCwOWs=" \
 "AllowedIPs = 10.200.0.4/32" > /etc/amnezia/awg0.conf
 chmod 600 /etc/amnezia/awg0.conf
@@ -48,12 +47,12 @@ chmod 600 /etc/amnezia/awg0.conf
 printf '%s\n' \
 "#!/bin/bash" \
 "for i in \$(seq 1 40); do" \
-"  if /usr/local/bin/awg3 setconf awg0 /etc/amnezia/awg0.conf 2>/dev/null; then" \
+"  if /usr/local/bin/awg3 setconf awg0 /etc/amnezia/awg0.conf; then" \
 "    echo '[*] setconf applied'; exit 0" \
 "  fi" \
 "  sleep 1" \
 "done" \
-"echo '[!] setconf failed after 40 tries'; exit 1" > /usr/local/bin/awg3-apply
+"echo '[!] setconf failed'; exit 1" > /usr/local/bin/awg3-apply
 chmod 755 /usr/local/bin/awg3-apply
 
 printf '%s\n' \
