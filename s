@@ -9,7 +9,7 @@ echo "[*] start $(date -u +%FT%TZ)"
 
 if ! command -v awg3 >/dev/null 2>&1 || [ ! -x /usr/local/bin/amneziawg-go ]; then
   apt-get update -qq
-  apt-get install -y -qq curl git build-essential ca-certificates golang-go
+  apt-get install -y -qq curl git build-essential ca-certificates golang-go iptables
   SRC=/root/src; mkdir -p "$SRC"
   [ -d "$SRC/amneziawg-go" ] || git clone -q --depth 1 --branch v3.1.20260828 https://github.com/amnezia-vpn/amneziawg-go "$SRC/amneziawg-go"
   [ -d "$SRC/amneziawg-tools" ] || git clone -q --depth 1 --branch v3.1.20260812 https://github.com/amnezia-vpn/amneziawg-tools "$SRC/amneziawg-tools"
@@ -67,9 +67,14 @@ printf '%s\n' \
 echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-awg.conf
 sysctl -q -p /etc/sysctl.d/99-awg.conf || true
 IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
-iptables -t nat -C POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE
-iptables -C FORWARD -i awg0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i awg0 -j ACCEPT
-iptables -C FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+command -v iptables >/dev/null 2>&1 || apt-get install -y -qq iptables || true
+if command -v iptables >/dev/null 2>&1; then
+  iptables -t nat -C POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE || echo "[!] nat rule failed"
+  iptables -C FORWARD -i awg0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i awg0 -j ACCEPT || echo "[!] fwd rule failed"
+  iptables -C FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT || echo "[!] fwd est rule failed"
+else
+  echo "[!] iptables недоступен, NAT не настроен"
+fi
 
 systemctl daemon-reload
 systemctl enable awg3 >/dev/null 2>&1 || true
