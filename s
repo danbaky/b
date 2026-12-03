@@ -1,5 +1,7 @@
 #!/bin/bash
 # AmneziaWG 3.1 server bootstrap (userspace amneziawg-go), idempotent.
+# v6: адрес/маршрут на awg0 ставятся с ретраями; NAT/forward вынесены в отдельный
+#     enabled-юнит awg3-nat, чтобы переживать ребут.
 # Log: /root/awg3-setup.log
 set -eo pipefail
 exec > >(tee -a /root/awg3-setup.log) 2>&1
@@ -44,16 +46,38 @@ printf '%s\n' \
 "AllowedIPs = 10.200.0.4/32" > /etc/amnezia/awg0.conf
 chmod 600 /etc/amnezia/awg0.conf
 
-printf '%s\n' \
-"#!/bin/bash" \
-"for i in \$(seq 1 40); do" \
-"  if /usr/local/bin/awg3 setconf awg0 /etc/amnezia/awg0.conf; then" \
-"    echo '[*] setconf applied'; exit 0" \
-"  fi" \
-"  sleep 1" \
-"done" \
-"echo '[!] setconf failed'; exit 1" > /usr/local/bin/awg3-apply
+printf '%s\n' '#!/bin/bash' \
+ 'for i in $(seq 1 40); do' \
+ '  ip link show awg0 >/dev/null 2>&1 || { sleep 1; continue; }' \
+ '  ip addr replace 10.200.0.1/24 dev awg0 2>/dev/null' \
+ '  ip route replace 10.200.0.0/24 dev awg0 2>/dev/null' \
+ '  ip -4 addr show awg0 | grep -q "10.200.0.1/24" && exit 0' \
+ '  sleep 1' \
+ 'done' \
+ 'echo "[!] awg0 address not applied"; exit 1' > /usr/local/bin/awg3-netup
+chmod 755 /usr/local/bin/awg3-netup
+
+printf '%s\n' '#!/bin/bash' \
+ 'WG=/usr/local/bin/awg3' \
+ 'for i in $(seq 1 40); do' \
+ '  if $WG setconf awg0 /etc/amnezia/awg0.conf; then echo "[*] setconf applied"; exit 0; fi' \
+ '  sleep 1' \
+ 'done' \
+ 'echo "[!] setconf failed"; exit 1' > /usr/local/bin/awg3-apply
 chmod 755 /usr/local/bin/awg3-apply
+
+echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-awg.conf
+sysctl -q -p /etc/sysctl.d/99-awg.conf || true
+
+printf '%s\n' '#!/bin/bash' \
+ 'IF=$(ip route get 1.1.1.1 | awk "{print \$5; exit}")' \
+ 'command -v iptables >/dev/null 2>&1 || exit 0' \
+ 'iptables -t nat -C POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE' \
+ 'iptables -C FORWARD -i awg0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i awg0 -j ACCEPT' \
+ 'iptables -C FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT' \
+ 'iptables -C INPUT -p udp --dport 41641 -j ACCEPT 2>/dev/null || iptables -A INPUT -p udp --dport 41641 -j ACCEPT' \
+ 'exit 0' > /usr/local/bin/awg3-nat
+chmod 755 /usr/local/bin/awg3-nat
 
 printf '%s\n' \
 "[Unit]" \
@@ -66,37 +90,40 @@ printf '%s\n' \
 "ExecStartPre=-/sbin/ip link del awg0" \
 "ExecStartPre=/sbin/ip tuntap add dev awg0 mode tun" \
 "ExecStartPre=/sbin/ip link set awg0 up" \
-"ExecStartPre=/sbin/ip addr add 10.200.0.1/24 dev awg0" \
 "ExecStart=/usr/local/bin/amneziawg-go awg0" \
+"ExecStartPost=/usr/local/bin/awg3-netup" \
 "ExecStartPost=/usr/local/bin/awg3-apply" \
 "ExecStopPost=-/sbin/ip link del awg0" \
 "Restart=always" "RestartSec=3" "" \
 "[Install]" \
 "WantedBy=multi-user.target" > /etc/systemd/system/awg3.service
 
-echo 'net.ipv4.ip_forward=1' > /etc/sysctl.d/99-awg.conf
-sysctl -q -p /etc/sysctl.d/99-awg.conf || true
-IF=$(ip route get 1.1.1.1 | awk '{print $5; exit}')
-command -v iptables >/dev/null 2>&1 || apt-get install -y -qq iptables || true
-if command -v iptables >/dev/null 2>&1; then
-  iptables -t nat -C POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.200.0.0/24 -o "$IF" -j MASQUERADE || echo "[!] nat rule failed"
-  iptables -C FORWARD -i awg0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i awg0 -j ACCEPT || echo "[!] fwd rule failed"
-  iptables -C FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -o awg0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT || echo "[!] fwd est rule failed"
-else
-  echo "[!] iptables недоступен, NAT не настроен"
-fi
+printf '%s\n' \
+"[Unit]" \
+"Description=AmneziaWG 3.1 NAT/forward (persistent)" \
+"After=awg3.service network-online.target" \
+"Wants=awg3.service" "" \
+"[Service]" \
+"Type=oneshot" \
+"RemainAfterExit=yes" \
+"ExecStart=/usr/local/bin/awg3-nat" "" \
+"[Install]" \
+"WantedBy=multi-user.target" > /etc/systemd/system/awg3-nat.service
 
 systemctl daemon-reload
-systemctl enable awg3 >/dev/null 2>&1 || true
+systemctl enable awg3 awg3-nat >/dev/null 2>&1 || true
 systemctl restart awg3
-sleep 3
+systemctl restart awg3-nat
+sleep 4
 
 echo
 echo "=========== RESULT ==========="
 echo "SERVER_PUB=$(echo "$PRIV" | /usr/local/bin/awg3 pubkey)"
 echo "HPK=$HPK"
-echo "ENDPOINT=$(curl -fsS -m10 https://api.ipify.org || echo '?')"
-echo "IFACE=$IF"
-/usr/local/bin/awg3 show awg0 2>&1 | head -12
-echo "service: $(systemctl is-active awg3)"
+echo "ENDPOINT=$(curl -fsS -m 10 https://api.ipify.org || echo '?')"
+echo "addr: $(ip -4 addr show awg0 2>/dev/null | awk '/inet /{print $2}')"
+echo "route10.200: $(ip route show 2>/dev/null | grep -c '10.200.0.0/24 dev awg0')"
+echo "nat: $(iptables -t nat -S POSTROUTING 2>/dev/null | grep -c '10.200.0.0/24')"
+/usr/local/bin/awg3 show awg0 2>&1 | head -6
+echo "service: $(systemctl is-active awg3) / nat: $(systemctl is-active awg3-nat)"
 echo "=============================="
