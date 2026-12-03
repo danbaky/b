@@ -46,6 +46,17 @@ printf '%s\n' \
 chmod 600 /etc/amnezia/awg0.conf
 
 printf '%s\n' \
+"#!/bin/bash" \
+"for i in \$(seq 1 40); do" \
+"  if /usr/local/bin/awg3 setconf awg0 /etc/amnezia/awg0.conf 2>/dev/null; then" \
+"    echo '[*] setconf applied'; exit 0" \
+"  fi" \
+"  sleep 1" \
+"done" \
+"echo '[!] setconf failed after 40 tries'; exit 1" > /usr/local/bin/awg3-apply
+chmod 755 /usr/local/bin/awg3-apply
+
+printf '%s\n' \
 "[Unit]" \
 "Description=AmneziaWG 3.1 userspace awg0" \
 "After=network-online.target" \
@@ -57,8 +68,8 @@ printf '%s\n' \
 "ExecStartPre=/sbin/ip tuntap add dev awg0 mode tun" \
 "ExecStartPre=/sbin/ip link set awg0 up" \
 "ExecStartPre=/sbin/ip addr add 10.200.0.1/24 dev awg0" \
-"ExecStartPre=/usr/local/bin/awg3 setconf awg0 /etc/amnezia/awg0.conf" \
 "ExecStart=/usr/local/bin/amneziawg-go awg0" \
+"ExecStartPost=/usr/local/bin/awg3-apply" \
 "ExecStopPost=-/sbin/ip link del awg0" \
 "Restart=always" "RestartSec=3" "" \
 "[Install]" \
